@@ -12,7 +12,7 @@ import cyberpi, time, random, math, gc
 ZP = 2.0                  # distance of the ball from the camera
 TARGET_MS = 60            # AUTO accepts a resolution if one frame takes less than this (ms)
 FORCE_W = None            # 16, 32, 48, 64 or 96 to start on a fixed resolution
-QUAL = ('AUTO', 16, 32, 48, 64, 96, 128)
+QUAL = ('AUTO', 16, 32, 48, 64, 96)
 NATIVE = False
 TRANS = (False, None, '')
 WHY = ''
@@ -33,6 +33,9 @@ WALLSETS = (((176, 96, 52), (214, 160, 98), (240, 235, 225), (104, 80, 66)),
 RK = ((205, 190, 175), (165, 150, 140), (105, 92, 86))
 GCOL = ((40, 220, 255), (255, 80, 210), (255, 200, 40))
 MODE_TXT = ''
+SPEEDS = (('Slow', .6), ('Normal', .8), ('Fast', 1.0))
+SPD = 0                   # default speed: Slow
+TMP = []
 MUTED = False
 VOL_ON = 60               # volume used when sound is on (0-100)
 
@@ -192,8 +195,9 @@ def make_bg(curv, ph):
     return pix
 
 
-def setup(w, nl=5, native=False):
-    global HWF, GHF, NL, SP, CURV, W, HZ, G, K, PW, CF, OS, SCALE, BR, HALF, HW, ZD, ZC, T, WT, RT, SK, BALL, BG
+def setup(w, nl=5, native=False, ph=4):
+    global PH, HWF, GHF, NL, SP, CURV, W, HZ, G, K, PW, CF, OS, SCALE, BR, HALF, HW, ZD, ZC, T, WT, RT, SK, BALL, BG
+    PH = ph
     BG = BALL = None
     free_native()
     gc.collect()
@@ -429,11 +433,11 @@ def make_native():
             row.append(sp)
         BGS.append(row)
     rb, TV = rock_bmp(), TRANS[1]
-    POOL = [[mk(rb, RBW, RBH) for _ in range(10)]]
+    POOL = [[mk(rb, RBW, RBH) for _ in range(6)]]
     for k in range(3):
         gb = gem_bmp(k)
-        POOL.append([mk(gb, GBW, GBH) for _ in range(6)])
-    BALLS = [mk(ball_bmp(k, BRN), 2 * BRN + 1, 2 * BRN + 1) for k in range(8)]
+        POOL.append([mk(gb, GBW, GBH) for _ in range(4)])
+    BALLS = [mk(ball_bmp(k / 2.0, BRN), 2 * BRN + 1, 2 * BRN + 1) for k in range(4)]
     sh = []
     for y in range(7):
         for x in range(2 * BRN + 1):
@@ -463,6 +467,7 @@ def native_hide():
 
 def frame_native(ci, ph, objs, pl, jy, ball_i, blink, flash):
     global cur_bg, cur_ball, prev_used, flash_on
+    ball_i &= 3
     b = BGS[ci][ph]
     if b is not cur_bg:
         b.show()
@@ -471,10 +476,17 @@ def frame_native(ci, ph, objs, pl, jy, ball_i, blink, flash):
         cur_bg = b
     curv = CURV[ci]
     used = [0, 0, 0, 0]
-    for o in reversed(objs):
-        zd, kind = o[0], o[2]
-        if kind == 0 or zd < ZP or zd > K:
+    cnt = [0, 0, 0, 0]
+    sel = []
+    for o in objs:                     # nearest first, so near objects always get a sprite
+        if o[2] == 0 or o[0] < ZP or o[0] > K:
             continue
+        ix = 0 if o[2] == 1 else o[2] - 1
+        if cnt[ix] < len(POOL[ix]):
+            cnt[ix] += 1
+            sel.append(o)
+    for o in reversed(sel):            # draw far to near
+        zd, kind = o[0], o[2]
         idx = 0 if kind == 1 else kind - 1
         pool = POOL[idx]
         u = used[idx]
@@ -613,6 +625,7 @@ def text_sprites(lines):
         s.set_color(c[0], c[1], c[2])
         s.move_to(64, y)
         made.append(s)
+        TMP.append(s)
     return made
 
 
@@ -626,9 +639,9 @@ def build_mode(w):
     return False
 
 
-LADDER = ((128, 3), (96, 3), (64, 5), (64, 3), (48, 3), (32, 3))   # richest -> safest
-START = 2                  # first run starts at 64x64 with 5 curve levels
-FLAG = '/cr_boot.txt'      # remembers what worked / what crashed the board
+LADDER = ((96, 3, 4), (64, 5, 4), (64, 3, 4), (64, 3, 3), (48, 3, 3), (32, 3, 3))   # (size, curve levels, scroll phases) richest -> safest
+START = 3                  # first run: 64x64, 3 curve levels, 3 phases (9 background sprites)
+FLAG = '/cr_boot2.txt'      # remembers what worked / what crashed the board
 BOOTI = START
 
 
@@ -637,7 +650,13 @@ def flag_get():
         f = open(FLAG)
         v = f.read().strip()
         f.close()
-        return v
+        if v:
+            return v
+    except Exception:
+        pass
+    try:
+        import machine
+        return bytes(machine.RTC().memory()).decode().strip()
     except Exception:
         return ''
 
@@ -649,15 +668,28 @@ def flag_set(v):
         f.close()
     except Exception:
         pass
+    try:
+        import machine
+        machine.RTC().memory(v.encode())
+    except Exception:
+        pass
 
 
 def boot_start():
+    try:
+        if cyberpi.controller.is_press('b'):      # hold B while starting = safe mode
+            flag_set('l')
+            return len(LADDER)
+    except Exception:
+        pass
     v = flag_get()
     try:
+        if v == 'l':
+            return len(LADDER)                    # native mode failed before: stay in basic mode
         if v.startswith('b'):
-            return int(v[1:]) + 1          # the last build crashed the board: one step safer
+            return int(v[1:]) + 1                 # the last build crashed the board: one step safer
         if v.startswith('ok'):
-            return int(v[2:])              # reuse what worked last time
+            return int(v[2:])                     # reuse what worked last time
     except Exception:
         pass
     return START
@@ -680,10 +712,10 @@ def apply_quality():
                 break
     if TRANS[0]:
         for i in range(si, len(LADDER)):
-            w_, nl = LADDER[i]
+            w_, nl, ph_ = LADDER[i]
             flag_set('b%d' % i)            # if the board reboots now, next boot skips this step
             try:
-                setup(w_, nl, True)
+                setup(w_, nl, True, ph_)
                 NATIVE = True
                 BOOTI = i
                 flag_set('ok%d' % i)
@@ -713,16 +745,16 @@ def apply_quality():
 
 
 def settings():
-    global QIDX, CUR_Q
+    global QIDX, CUR_Q, SPD
     hide_game()
-    made = text_sprites((("SETTINGS", 14, (255, 154, 60)), ("Up:snd L/R:qual", 94, (255, 255, 255)),
-                         ("A: back", 114, (40, 220, 255))))
-    snd, ql, md = cyberpi.sprite(), cyberpi.sprite(), cyberpi.sprite()
-    made += [snd, ql, md]
+    made = text_sprites((("SETTINGS", 10, (255, 154, 60)), ("Up:snd L/R:qual", 100, (255, 255, 255)),
+                         ("Dn:speed A:back", 118, (40, 220, 255))))
+    snd, ql, sp_, md = cyberpi.sprite(), cyberpi.sprite(), cyberpi.sprite(), cyberpi.sprite()
+    made += [snd, ql, sp_, md]
     last = None
-    pa = pl_ = pr_ = True
+    pa = pl_ = pr_ = pd = True
     while True:
-        st = (MUTED, QIDX, MODE_TXT)
+        st = (MUTED, QIDX, MODE_TXT, SPD)
         if st != last:
             last = st
             snd.draw_text("Sound: OFF" if MUTED else "Sound: ON")
@@ -730,19 +762,23 @@ def settings():
                 snd.set_color(255, 90, 70)
             else:
                 snd.set_color(90, 255, 120)
-            snd.move_to(64, 34)
+            snd.move_to(64, 28)
             ql.draw_text("Quality: %s" % QUAL[QIDX])
             ql.set_color(255, 200, 40)
-            ql.move_to(64, 54)
+            ql.move_to(64, 46)
+            sp_.draw_text("Speed: %s" % SPEEDS[SPD][0])
+            sp_.set_color(120, 200, 255)
+            sp_.move_to(64, 64)
             md.draw_text(MODE_TXT)
             md.set_color(200, 200, 200)
-            md.move_to(64, 74)
+            md.move_to(64, 82)
             cyberpi.screen.render()
         if cyberpi.controller.is_press('a'):
             break
         ps = cyberpi.controller.is_press('up') or cyberpi.controller.is_press('middle')
         l = cyberpi.controller.is_press('left')
         r = cyberpi.controller.is_press('right')
+        d = cyberpi.controller.is_press('down')
         if ps and not pa:
             set_sound(MUTED)
             beep(72)
@@ -750,7 +786,9 @@ def settings():
             QIDX = (QIDX - 1) % len(QUAL)
         if r and not pr_:
             QIDX = (QIDX + 1) % len(QUAL)
-        pa, pl_, pr_ = ps, l, r
+        if d and not pd:
+            SPD = (SPD + 1) % len(SPEEDS)
+        pa, pl_, pr_, pd = ps, l, r, d
         time.sleep(0.05)
     while cyberpi.controller.is_press('a'):
         time.sleep(0.05)
@@ -803,7 +841,7 @@ def play():
         curv = 1.5 * math.sin(dist * .011) + .6 * math.sin(dist * .027 + 1.3)
         ci = int(max(0.0, min(NL - .01, curv / SP + NL / 2.0)))
         boost = cyberpi.controller.is_press('b')
-        target = min(55, 22 + t * .35) * (1.4 if boost else 1)
+        target = SPEEDS[SPD][1] * min(55, 22 + t * .35) * (1.3 if boost else 1)
         v += (target - v) * min(1, dt * 2)
         dist += v * dt
         d = (1 if cyberpi.controller.is_press('right') else 0) - (1 if cyberpi.controller.is_press('left') else 0)
@@ -890,15 +928,59 @@ QIDX = QUAL.index(FORCE_W) if FORCE_W in QUAL else 0
 CUR_Q = QIDX
 apply_quality()
 
+def clean_tmp():
+    for sp in TMP:
+        try:
+            sp.delete()
+        except Exception:
+            pass
+    del TMP[:]
+
+
+def say_safe(lines):
+    # never let a screen problem end the program (which makes the board restart)
+    for _ in range(4):
+        try:
+            say(lines)
+            del TMP[:]
+            return
+        except Exception:
+            clean_tmp()
+            gc.collect()
+            time.sleep(0.3)
+    time.sleep(1)
+
+
+def flash(t1, t2=''):
+    try:
+        hide_game()
+        sp = text_sprites(((t1, 50, (255, 90, 70)), (t2, 74, (255, 255, 255))))
+        cyberpi.screen.render()
+        time.sleep(2.5)
+        for x in sp:
+            x.delete()
+        del TMP[:]
+    except Exception:
+        clean_tmp()
+
+
 best = 0
 set_sound(True)
-say([("CANYON ROLLER", 10, (255, 154, 60)), (MODE_TXT, 28, (255, 200, 40)),
-     ("Stick: steer", 46, (255, 255, 255)), ("Up: jump", 64, (255, 255, 255)),
-     ("Hold B: boost", 82, (255, 255, 255)), ("A: play", 100, (40, 220, 255)),
-     ("B: settings", 118, (200, 200, 200))])
+say_safe([("CANYON ROLLER", 10, (255, 154, 60)), (MODE_TXT, 28, (255, 200, 40)),
+          ("Stick: steer", 46, (255, 255, 255)), ("Up: jump", 64, (255, 255, 255)),
+          ("Hold B: boost", 82, (255, 255, 255)), ("A: play", 100, (40, 220, 255)),
+          ("B: settings", 118, (200, 200, 200))])
 while True:
-    s = play()
+    try:
+        s = play()
+    except Exception as e:
+        led(0, 0, 0)
+        clean_tmp()
+        gc.collect()
+        flash('Error', str(e)[:14])
+        s = 0
     best = max(best, s)
-    say([("WIPED OUT", 18, (255, 120, 60)), ("Score %d" % s, 42, (255, 255, 255)),
-         ("Best %d" % best, 62, (255, 200, 40)), ("A: play again", 86, (40, 220, 255)),
-         ("B: settings", 108, (200, 200, 200))])
+    gc.collect()
+    say_safe([("WIPED OUT", 18, (255, 120, 60)), ("Score %d" % s, 42, (255, 255, 255)),
+              ("Best %d" % best, 62, (255, 200, 40)), ("A: play again", 86, (40, 220, 255)),
+              ("B: settings", 108, (200, 200, 200))])
